@@ -358,6 +358,7 @@
   var LINE_SEQ = ["Red", "Blue", "Brn", "G", "Org", "P", "Pink", "Y"];
   // no car-count in the CTA feed; assign typical consists per route
   var CARS = { "Red": 8, "Blue": 8, "G": 8, "Brn": 6, "Org": 6, "P": 6, "Pink": 6, "Y": 2 };
+  var HOLIDAY_RUN = "1225"; // the CTA Holiday Train always runs as run #1225
 
   var board = document.getElementById("board");
   var statusBox = document.getElementById("status-box");
@@ -633,7 +634,7 @@
     }
     return '<div class="row">'
       + '<div class="badge" style="background:' + color + ';color:' + textCol + '">' + esc(NAMES[a.route] || a.route) + "</div>"
-      + '<div class="dest">' + esc(a.dest) + (a.scheduled ? "<small>scheduled</small>" : "") + "</div>"
+      + '<div class="dest">' + esc(a.dest) + (a.run === HOLIDAY_RUN ? " &#127877;<small>holiday train</small>" : (a.scheduled ? "<small>scheduled</small>" : "")) + "</div>"
       + '<span class="cell c-min' + etaCls + '">' + minTxt + "</span>"
       + '<span class="cell c-at">' + (a.time ? esc(a.time) : "") + "</span>"
       + leave
@@ -949,8 +950,9 @@
 
       var snap = a2.heading == null ? null : snapToTrack(a2.route, px(a2.lat, a2.lon));
       var onTrack = !!(snap && snap.d2 < 900);
+      var sleigh = a2.run === HOLIDAY_RUN;
       var meta = {
-        run: run, bg: bg, suspect: trains[t].suspect, nCars: CARS[a2.route] || 6, pos: t % 4,
+        run: run, bg: bg, suspect: trains[t].suspect, nCars: sleigh ? 3 : (CARS[a2.route] || 6), pos: t % 4, sleigh: sleigh,
         onTrack: onTrack, seg: null, chainIdx: -1, dir: 1,
         lat: a2.lat, lon: a2.lon, sinH: sinH, cosH: cosH, heading: a2.heading,
         fill: bg ? "#39424f" : (COLORS[a2.route] || "#888"),
@@ -1219,16 +1221,65 @@
     c.fill(); c.stroke();
   }
 
+  // holiday train parts, drawn facing +x in car-sized units
+  function drawSleighBody(c) {
+    c.lineCap = "round";
+    c.strokeStyle = "#f5c542"; c.lineWidth = 1.4; // runner
+    c.beginPath(); c.moveTo(-7, 5); c.lineTo(4, 5); c.quadraticCurveTo(8, 5, 7, 1); c.stroke();
+    c.lineWidth = 1; c.beginPath(); c.moveTo(-4, 3); c.lineTo(-4, 5); c.moveTo(2, 3); c.lineTo(2, 5); c.stroke();
+    c.fillStyle = "#d42a2a"; c.strokeStyle = "#ffe9b0"; c.lineWidth = 0.9; // body
+    c.beginPath(); c.moveTo(-8, -5); c.quadraticCurveTo(-4, -5, -4, -1); c.lineTo(3, -1);
+    c.quadraticCurveTo(6, -1, 6, 3); c.lineTo(-7, 3); c.closePath(); c.fill(); c.stroke();
+    c.fillStyle = "#e23b3b"; c.beginPath(); c.arc(-1, -3, 2.2, 0, Math.PI * 2); c.fill(); // santa
+    c.fillStyle = "#ffffff"; c.beginPath(); c.arc(0.4, -2.6, 1, 0, Math.PI * 2); c.fill();
+  }
+
+  function drawReindeer(c, lead) {
+    c.lineCap = "round";
+    c.strokeStyle = "#8a5a35"; c.lineWidth = 1.1; // legs
+    c.beginPath(); c.moveTo(-3, 1); c.lineTo(-4, 5); c.moveTo(2, 1); c.lineTo(3, 5); c.stroke();
+    c.fillStyle = "#c98c55"; // body + head
+    c.beginPath(); c.moveTo(-5, 0); c.quadraticCurveTo(-5, -3, -1, -3); c.lineTo(2, -3);
+    c.quadraticCurveTo(5, -3, 5, 0); c.quadraticCurveTo(5, 2, 1, 2); c.lineTo(-2, 2);
+    c.quadraticCurveTo(-5, 2, -5, 0); c.fill();
+    c.beginPath(); c.arc(5.4, -4, 1.9, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = "#ecd9b0"; c.lineWidth = 0.8; // antlers
+    c.beginPath(); c.moveTo(5, -5.6); c.lineTo(4, -8.5); c.lineTo(2.6, -9.4); c.moveTo(4.2, -7.6); c.lineTo(5.8, -9.2); c.stroke();
+    c.fillStyle = lead ? "#ff3030" : "#3b2414"; // rudolph leads
+    c.beginPath(); c.arc(7.3, -3.7, lead ? 1.2 : 0.8, 0, Math.PI * 2); c.fill();
+  }
+
+  // pts: screen positions back-to-front; sleigh at the back, reindeer ahead, faced along travel and kept upright
+  function drawSleigh(c, A, pts, sz) {
+    var b = pts[0], f = pts[pts.length - 1];
+    var fx = f[0] - b[0], fy = f[1] - b[1], len = Math.sqrt(fx * fx + fy * fy) || 1;
+    var cos = fx / len, sin = fy / len, flip = cos < 0 ? -1 : 1, s = A * 1.2;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.strokeStyle = "#f5c542"; c.lineWidth = 0.8 * sz; // harness
+    c.beginPath(); c.moveTo(b[0], b[1]); c.lineTo(f[0], f[1]); c.stroke();
+    for (var i = 0; i < pts.length; i++) {
+      c.setTransform(s * cos, s * sin, -s * sin * flip, s * cos * flip, dpr * pts[i][0], dpr * pts[i][1]);
+      if (i === 0) drawSleighBody(c); else drawReindeer(c, i === pts.length - 1);
+    }
+  }
+
+  var sleighPts = [];
+  function drawPart(c, A, x, y, cos, sin, m) {
+    if (m.sleigh) sleighPts.push([x, y]); else drawCar(c, A, x, y, cos, sin, m);
+  }
+
   function drawTrains(c, xf) {
     var px = animProject.px, radius = animProject.radius, cur = animProject.cur;
     var scale = animProject.scale, ccx = animProject.cx, ccy = animProject.cy;
     var K = xf.K, ox = xf.ox, oy = xf.oy, sz = xf.sz, A = dpr * sz;
     var STEP = 11 * sz / K, LANE = 8 * sz / K, HALF = 4.6 * sz / K; // scene px, so cars keep their screen size
-    c.lineWidth = 1.2;
     c.font = (13 * sz) + "px " + FONT;
     for (var t = 0; t < animTrains.length; t++) {
       var m = animTrains[t], st = trainState[m.run];
       var n = m.nCars, tp, d, op, ci, hx, hy;
+      var step = m.sleigh ? STEP * 1.75 : STEP;
+      sleighPts.length = 0;
+      c.lineWidth = 1.2;
       c.fillStyle = m.fill; c.strokeStyle = m.stroke;
 
       if (m.onTrack && st && !st.offTrack && m.seg) {
@@ -1241,10 +1292,10 @@
         if (op) {
           c.globalAlpha = op;
           for (ci = 0; ci < n; ci++) {
-            var b = bodyAt(seg, arcPx + dir * (ci - (n - 1) / 2) * STEP, dir, LANE, HALF);
-            drawCar(c, A, b.x * K + ox, b.y * K + oy, b.cos, b.sin, m);
+            var b = bodyAt(seg, arcPx + dir * (ci - (n - 1) / 2) * step, dir, LANE, HALF);
+            drawPart(c, A, b.x * K + ox, b.y * K + oy, b.cos, b.sin, m);
           }
-          var hb = bodyAt(seg, arcPx + dir * ((n / 2) * STEP + sz / K), dir, LANE, HALF);
+          var hb = bodyAt(seg, arcPx + dir * ((n / 2) * step + sz / K), dir, LANE, HALF);
           hx = hb.x; hy = hb.y;
         }
       } else { // off-rail: straight consist at the dead-reckoned position
@@ -1258,17 +1309,20 @@
           var sinA = Math.sin(angle), cosA = Math.cos(angle);
           var lx = m.cosH * LANE, ly = m.sinH * LANE;
           for (ci = 0; ci < n; ci++) {
-            var off2 = (ci - (n - 1) / 2) * STEP;
-            drawCar(c, A, (tp[0] + off2 * cosA + lx) * K + ox, (tp[1] + off2 * sinA + ly) * K + oy, cosA, sinA, m);
+            var off2 = (ci - (n - 1) / 2) * step;
+            drawPart(c, A, (tp[0] + off2 * cosA + lx) * K + ox, (tp[1] + off2 * sinA + ly) * K + oy, cosA, sinA, m);
           }
-          hx = tp[0] + ((n / 2) * STEP + sz / K) * cosA + lx;
-          hy = tp[1] + ((n / 2) * STEP + sz / K) * sinA + ly;
+          hx = tp[0] + ((n / 2) * step + sz / K) * cosA + lx;
+          hy = tp[1] + ((n / 2) * step + sz / K) * sinA + ly;
         }
       }
       if (!op) continue;
+      if (m.sleigh) drawSleigh(c, A, sleighPts, sz);
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.fillStyle = m.head;
-      c.beginPath(); c.arc(hx * K + ox, hy * K + oy, m.hr * sz, 0, Math.PI * 2); c.fill();
+      if (!m.sleigh) {
+        c.fillStyle = m.head;
+        c.beginPath(); c.arc(hx * K + ox, hy * K + oy, m.hr * sz, 0, Math.PI * 2); c.fill();
+      }
       if (m.label) {
         c.fillStyle = "#e8eaf0";
         c.textAlign = m.pos < 2 ? "left" : "right";
@@ -1279,6 +1333,7 @@
   }
 
   function visOp(d, radius, m) {
+    if (m.sleigh && (userMoved() || d <= radius * 1.02)) return 1; // santa is never greyed out
     if (userMoved()) return m.suspect ? 0.45 : (m.bg ? 0.6 : 1); // exploring: show everything loaded
     if (!zooming && !showUnsure && d > radius * 1.02) return 0;
     if (m.suspect || d > radius * 1.02) return 0.45;
