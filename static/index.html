@@ -174,6 +174,25 @@
   }
   #status-box.error { color: #f87171; }
 
+  /* holiday train on one of this station's lines */
+  #santa {
+    position: absolute; left: 50%; bottom: 16px; z-index: 4;
+    -webkit-transform: translateX(-50%); transform: translateX(-50%);
+    display: none; max-width: 92%;
+    background: rgba(52, 14, 18, 0.94); color: #fff3d6;
+    border: 1px solid #f5c542; border-radius: 999px;
+    font-size: 16px; padding: 10px 18px 10px 14px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 0 16px rgba(245, 197, 66, 0.3);
+    cursor: pointer;
+  }
+  #santa.show { display: block; -webkit-animation: santa-glow 2.4s ease-in-out infinite; animation: santa-glow 2.4s ease-in-out infinite; }
+  #santa b { color: #f5c542; font-weight: 600; }
+  #santa:focus-visible { outline: 2px solid #fff3d6; outline-offset: 2px; }
+  @-webkit-keyframes santa-glow { 50% { box-shadow: 0 0 30px rgba(245, 197, 66, 0.6); } }
+  @keyframes santa-glow { 50% { box-shadow: 0 0 30px rgba(245, 197, 66, 0.6); } }
+  @media (prefers-reduced-motion: reduce) { #santa.show { -webkit-animation: none; animation: none; } }
+
   /* ---------- station picker ---------- */
   #picker {
     position: fixed; top: 0; left: 0; right: 0; bottom: 0;
@@ -287,6 +306,8 @@
     }
     .row { height: 42px; padding: 0; }
     #recenter { bottom: auto; top: 104px; right: 12px; }
+    #santa { bottom: auto; top: 104px; left: 10px; right: 10px; -webkit-transform: none; transform: none; max-width: none; border-radius: 14px; white-space: normal; text-align: left; font-size: 14px; padding: 9px 14px 9px 11px; }
+    #santa.show ~ #recenter { top: 160px; }
     header { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
     #station-btn { -webkit-flex: 1; flex: 1; min-width: 0; max-width: none; }
     .hbtn { margin-left: 6px; }
@@ -319,6 +340,7 @@
 </header>
 <div id="favs"></div>
 <div id="board"></div>
+<button id="santa" title="Show the Holiday Train on the map"></button>
 <button id="recenter" title="Back to station">&#9678; Recenter</button>
 <div id="status-box"></div>
 <div id="walk-pop">
@@ -359,6 +381,8 @@
   // no car-count in the CTA feed; assign typical consists per route
   var CARS = { "Red": 8, "Blue": 8, "G": 8, "Brn": 6, "Org": 6, "P": 6, "Pink": 6, "Y": 2 };
   var HOLIDAY_RUN = "1225"; // the CTA Holiday Train always runs as run #1225
+  var REDUCED_MOTION = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  var santaScene = null; // sleigh's scene position last frame, for the banner's fly-to
 
   var board = document.getElementById("board");
   var statusBox = document.getElementById("status-box");
@@ -927,10 +951,12 @@
         var bt = lastPositions[bp];
         if (activeRuns[bt.run]) continue;
         var bd = kmBetween(cur.lat, cur.lon, bt.lat, bt.lon);
-        if (bd > radius * 1.6 && !userMoved()) continue; // skip trains far outside the view
+        if (bd > radius * 1.6 && !userMoved() && bt.run !== HOLIDAY_RUN) continue; // skip trains far outside the view
         trains.push({ a: bt, d: bd, suspect: false, bg: true });
       }
     }
+
+    updateSanta(arrivals.concat(lastPositions || []), cur);
 
     // trains: bind each to a position along its chain; drawn every frame by drawFrame
     animTrains = [];
@@ -953,6 +979,7 @@
       var sleigh = a2.run === HOLIDAY_RUN;
       var meta = {
         run: run, bg: bg, suspect: trains[t].suspect, nCars: sleigh ? 3 : (CARS[a2.route] || 6), pos: t % 4, sleigh: sleigh,
+        glow: sleigh && cur.lines.indexOf(a2.route) !== -1,
         onTrack: onTrack, seg: null, chainIdx: -1, dir: 1,
         lat: a2.lat, lon: a2.lon, sinH: sinH, cosH: cosH, heading: a2.heading,
         fill: bg ? "#39424f" : (COLORS[a2.route] || "#888"),
@@ -1250,11 +1277,12 @@
   }
 
   // pts: screen positions back-to-front; sleigh at the back, reindeer ahead, faced along travel and kept upright
-  function drawSleigh(c, A, pts, sz) {
+  function drawSleigh(c, A, pts, sz, glow) {
     var b = pts[0], f = pts[pts.length - 1];
     var fx = f[0] - b[0], fy = f[1] - b[1], len = Math.sqrt(fx * fx + fy * fy) || 1;
     var cos = fx / len, sin = fy / len, flip = cos < 0 ? -1 : 1, s = A * 1.2;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (glow) drawSantaGlow(c, b, f, -cos, -sin, sz);
     c.strokeStyle = "#f5c542"; c.lineWidth = 0.8 * sz; // harness
     c.beginPath(); c.moveTo(b[0], b[1]); c.lineTo(f[0], f[1]); c.stroke();
     for (var i = 0; i < pts.length; i++) {
@@ -1262,6 +1290,45 @@
       if (i === 0) drawSleighBody(c); else drawReindeer(c, i === pts.length - 1);
     }
   }
+
+  // warm halo + a trail of twinkling sparkles behind the sleigh (ux, uy points backwards)
+  function drawSantaGlow(c, b, f, ux, uy, sz) {
+    var t = REDUCED_MOTION ? 0 : Date.now() / 1000, base = c.globalAlpha;
+    var mx = (b[0] + f[0]) / 2, my = (b[1] + f[1]) / 2;
+    var r = (38 + 5 * Math.sin(t * 2.2)) * sz;
+    var g = c.createRadialGradient(mx, my, 0, mx, my, r);
+    g.addColorStop(0, "rgba(255, 214, 102, 0.5)"); g.addColorStop(1, "rgba(255, 214, 102, 0)");
+    c.fillStyle = g; c.beginPath(); c.arc(mx, my, r, 0, Math.PI * 2); c.fill();
+    for (var i = 0; i < 8; i++) {
+      var ph = (t * 0.5 + i / 8) % 1; // each sparkle drifts back and fades out
+      var dist = (10 + ph * 52) * sz, wob = Math.sin(i * 2.4 + t * 2.5) * 7 * sz;
+      var x = b[0] + ux * dist - uy * wob, y = b[1] + uy * dist + ux * wob;
+      var k = (4 - 2 * ph) * sz;
+      c.globalAlpha = base * (1 - ph * 0.8) * (0.6 + 0.4 * Math.sin(t * 8 + i * 1.7));
+      c.fillStyle = i % 3 ? "#ffe39a" : "#ffffff";
+      c.beginPath(); c.moveTo(x, y - k); c.quadraticCurveTo(x, y, x + k, y); c.quadraticCurveTo(x, y, x, y + k);
+      c.quadraticCurveTo(x, y, x - k, y); c.quadraticCurveTo(x, y, x, y - k); c.fill();
+    }
+    c.globalAlpha = base;
+  }
+
+  var santaBtn = document.getElementById("santa");
+  function updateSanta(list, cur) {
+    var s = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].run === HOLIDAY_RUN && cur.lines.indexOf(list[i].route) !== -1) { s = list[i]; break; }
+    }
+    if (!s) { santaBtn.className = ""; return; }
+    var when = s.min == null ? "heading to " + s.dest : (s.approaching || s.min <= 1 ? "arriving now" : "here in " + s.min + " min");
+    santaBtn.innerHTML = "&#127877; Santa's on the <b>" + esc((NAMES[s.route] || s.route) + " Line") + "</b>, " + esc(when);
+    santaBtn.className = "show";
+  }
+  santaBtn.onclick = function () {
+    var p = animProject;
+    if (!p || !santaScene || zooming) return;
+    touched();
+    animateCam([1, p.cx - santaScene[0], p.cy - santaScene[1]], 900);
+  };
 
   var sleighPts = [];
   function drawPart(c, A, x, y, cos, sin, m) {
@@ -1274,6 +1341,7 @@
     var K = xf.K, ox = xf.ox, oy = xf.oy, sz = xf.sz, A = dpr * sz;
     var STEP = 11 * sz / K, LANE = 8 * sz / K, HALF = 4.6 * sz / K; // scene px, so cars keep their screen size
     c.font = (13 * sz) + "px " + FONT;
+    santaScene = null;
     for (var t = 0; t < animTrains.length; t++) {
       var m = animTrains[t], st = trainState[m.run];
       var n = m.nCars, tp, d, op, ci, hx, hy;
@@ -1317,7 +1385,7 @@
         }
       }
       if (!op) continue;
-      if (m.sleigh) drawSleigh(c, A, sleighPts, sz);
+      if (m.sleigh) { drawSleigh(c, A, sleighPts, sz, m.glow); if (m.glow) santaScene = tp; }
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (!m.sleigh) {
         c.fillStyle = m.head;
@@ -1333,7 +1401,7 @@
   }
 
   function visOp(d, radius, m) {
-    if (m.sleigh && (userMoved() || d <= radius * 1.02)) return 1; // santa is never greyed out
+    if (m.glow || (m.sleigh && (userMoved() || d <= radius * 1.02))) return 1; // santa is never greyed out
     if (userMoved()) return m.suspect ? 0.45 : (m.bg ? 0.6 : 1); // exploring: show everything loaded
     if (!zooming && !showUnsure && d > radius * 1.02) return 0;
     if (m.suspect || d > radius * 1.02) return 0.45;
@@ -1623,7 +1691,7 @@
     trainState = {}; animTrains = []; trackPx = null; mapSig = null;
     lastRadiusFor = null; animProject = null; zooming = false; zoomPending = false;
     lastArrivals = null; lastArrivalsFor = null;
-    board.innerHTML = ""; clearMap(); hideStatus();
+    board.innerHTML = ""; clearMap(); hideStatus(); santaBtn.className = "";
     updateStationBtn();
     if (mode === "bus") initBus(); else initTrain();
   }
